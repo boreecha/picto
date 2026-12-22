@@ -607,8 +607,14 @@ input:not([type=file]),select,textarea{width:100%}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const get=k=>{try{return localStorage.getItem(k)||''}catch(e){return''}};
-const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+const cfg={};
+const get=k=>{if(k in cfg)return cfg[k];try{return localStorage.getItem(k)||''}catch(e){return''}};
+const put=(k,v)=>{cfg[k]=v;try{localStorage.setItem(k,v)}catch(e){}};
+async function keep(){
+ put('who',$('who').value.trim());put('key',$('key').value.trim());
+ try{await done(store('readwrite').put({id:'_cfg',who:get('who'),key:get('key')}))}
+ catch(e){alert('설정을 저장하지 못했습니다. 크롬이나 사파리에서 일반 모드로 여세요.')}
+}
 const map=L.map('map').setView([36.993,129.400],14);
 let base,cad,parcel,me,db,list=[],seq=0;
 const marks=L.layerGroup().addTo(map);
@@ -712,7 +718,8 @@ $('set').onclick=()=>{
  token++;
  $('sheet').innerHTML=`<h2>설정</h2><input id="who" placeholder="조사자 이름" value="${esc(get('who'))}">
  <div class="row"><input id="key" placeholder="VWorld API 키" value="${esc(get('key'))}"></div><button class="main" id="ok">설정 저장</button>`;
- $('ok').onclick=()=>{put('who',$('who').value.trim());put('key',$('key').value.trim());tiles();$('sheet').textContent='저장했습니다. 지도에서 집을 누르세요.'};
+ $('who').oninput=$('key').oninput=keep;
+ $('ok').onclick=async()=>{await keep();tiles();$('sheet').textContent='저장했습니다. 지도에서 집을 누르세요.'};
 };
 $('me').onclick=()=>map.locate({setView:true,maxZoom:18,enableHighAccuracy:true});
 map.on('locationfound',e=>{if(me)map.removeLayer(me);me=L.circle(e.latlng,{radius:e.accuracy,interactive:false}).addTo(map)});
@@ -739,6 +746,6 @@ $('out').onclick=async()=>{
 tiles();
 const open=indexedDB.open('survey',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('b',{keyPath:'id'});
-open.onsuccess=async()=>{db=open.result;list=await done(store('readonly').getAll());draw();navigator.storage?.persist?.()};
+open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');list=all.filter(x=>x!==c);if(c){['who','key'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}draw();navigator.storage?.persist?.()};
 open.onerror=()=>alert('저장 기능을 사용할 수 없습니다. 시크릿 모드를 끄고 다시 여세요.');
 </script></body></html>
