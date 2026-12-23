@@ -602,7 +602,7 @@ input:not([type=file]),select,textarea{width:100%}
 .tag{background:#ffd100;color:#14263d;border:2px solid #14263d;border-radius:4px;font-weight:800;text-align:center;line-height:24px}
 @media(min-width:900px){body{display:grid;grid-template-columns:minmax(0,1fr) 380px;grid-template-rows:auto minmax(0,1fr)}header{grid-column:1/-1}#map{min-height:0}#sheet{max-height:none;min-height:0;border-top:0;border-left:4px solid var(--tag)}}
 </style></head><body>
-<header><b>재난 현장조사</b><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
+<header><button id="sv" style="flex:1;min-width:0;font-weight:700;text-align:left">재난 현장조사</button><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
 <div id="map"></div>
 <section id="sheet">지도에서 조사할 집의 지붕을 누르세요.</section>
 <script>
@@ -611,9 +611,12 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 const cfg={};
 const get=k=>{if(k in cfg)return cfg[k];try{return localStorage.getItem(k)||''}catch(e){return''}};
 const put=(k,v)=>{cfg[k]=v;try{localStorage.setItem(k,v)}catch(e){}};
+const OLD='기존 조사';
+const sname=()=>get('survey')||OLD;
+const cur=()=>list.filter(b=>(b.survey||OLD)===sname());
 async function keep(){
- put('who',$('who').value.trim());put('key',$('key').value.trim());
- try{await done(store('readwrite').put({id:'_cfg',who:get('who'),key:get('key')}))}
+ if($('who')){put('who',$('who').value.trim());put('key',$('key').value.trim())}
+ try{await done(store('readwrite').put({id:'_cfg',who:get('who'),key:get('key'),survey:get('survey')}))}
  catch(e){alert('설정을 저장하지 못했습니다. 크롬이나 사파리에서 일반 모드로 여세요.')}
 }
 const map=L.map('map').setView([36.993,129.400],14);
@@ -634,7 +637,7 @@ async function save(b){
 }
 function draw(){
  marks.clearLayers();
- list.forEach(b=>L.marker([b.lat,b.lng],{icon:L.divIcon({className:'tag',html:b.letter,iconSize:[28,28]})}).on('click',()=>edit(b)).addTo(marks));
+ cur().forEach(b=>L.marker([b.lat,b.lng],{icon:L.divIcon({className:'tag',html:b.letter,iconSize:[28,28]})}).on('click',()=>edit(b)).addTo(marks));
 }
 
 function jsonp(url){return new Promise((ok,no)=>{
@@ -664,14 +667,14 @@ function ask(lat,lng,pnu,addr){
  $('sheet').innerHTML=`<h2>${esc(addr||'지번을 자동으로 찾지 못했습니다')}</h2>
  <input id="ad" value="${esc(addr)}" placeholder="지번 주소 입력 (예: ○○동 123-4)">
  <div class="row" id="old"></div><button class="main" id="add">여기에 새 건물 추가</button>`;
- const same=()=>list.filter(b=>pnu?b.pnu===pnu:b.addr===$('ad').value.trim());
+ const same=()=>cur().filter(b=>pnu?b.pnu===pnu:b.addr===$('ad').value.trim());
  same().forEach(b=>{const x=document.createElement('button');x.textContent=`[${b.letter}] ${b.use}`;x.onclick=()=>edit(b);$('old').appendChild(x)});
  $('add').onclick=async()=>{
   const a=$('ad').value.trim();
   if(!a)return alert('지번 주소를 입력하세요.');
   const used=same().map(b=>b.letter);
   let n=0;while(used.includes(String.fromCharCode(65+n)))n++;
-  const b={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),pnu,addr:a,road:'',letter:String.fromCharCode(65+n),lat,lng,use:'본채',type:'화재',level:'전파',memo:'',photos:[]};
+  const b={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),pnu,addr:a,road:'',letter:String.fromCharCode(65+n),survey:sname(),lat,lng,use:'본채',type:sname().includes('침수')?'침수':'화재',level:sname().includes('침수')?'침수':'전파',memo:'',photos:[]};
   list.push(b);await save(b);draw();edit(b);
  };
 }
@@ -715,6 +718,35 @@ async function stamp(file,b){
  return{blob,at,who:get('who')};
 }
 
+function title(){$('sv').textContent=sname()+' ▾'}
+function change(name){
+ put('survey',name);keep();title();draw();
+ if(parcel)map.removeLayer(parcel);
+ $('sheet').textContent=`"${name}" 조사입니다. 지도에서 집을 누르세요.`;
+}
+$('sv').onclick=()=>{
+ token++;
+ $('sheet').innerHTML=`<h2>조사 선택</h2><div id="svs"></div><button id="rm" style="width:100%;margin:4px 0 14px">선택한 조사 삭제</button><input id="nm" maxlength="40" placeholder="새 조사명 (예: 2026-12-24 침수조사)"><button class="main" id="new">새 조사 시작</button>`;
+ const of=n=>list.filter(b=>(b.survey||OLD)===n);
+ new Set([...list.map(b=>b.survey||OLD),sname()]).forEach(n=>{
+  const row=document.createElement('div');row.className='row';
+  row.innerHTML='<input type="checkbox" style="flex:none;width:26px"><button style="text-align:left"></button>';
+  row.firstChild.value=n;
+  const x=row.lastChild;x.textContent=`${n===sname()?'● ':''}${n} (${of(n).length}동, 사진 ${of(n).reduce((t,b)=>t+b.photos.length,0)}장)`;
+  x.onclick=()=>change(n);$('svs').appendChild(row)});
+ $('rm').onclick=async()=>{
+  const names=[...$('svs').querySelectorAll(':checked')].map(c=>c.value);
+  if(!names.length)return alert('삭제할 조사를 체크하세요.');
+  const gone=names.flatMap(of);
+  if(!confirm(`${names.join(', ')}\n건물 ${gone.length}동과 사진을 삭제합니다. 되돌릴 수 없습니다. 내려받기를 마쳤습니까?`))return;
+  try{
+   for(const b of gone){await done(store('readwrite').delete(b.id));list=list.filter(x=>x!==b)}
+   if(names.includes(sname())){put('survey',list.length?list[list.length-1].survey||OLD:OLD);await keep();if(parcel)map.removeLayer(parcel)}
+  }catch(e){alert('일부를 삭제하지 못했습니다. 페이지를 새로고침해 확인하세요.')}
+  title();draw();$('sv').onclick();
+ };
+ $('new').onclick=()=>{const n=$('nm').value.trim();if(!n)return alert('조사명을 입력하세요.');change(n)};
+};
 $('set').onclick=()=>{
  token++;
  $('sheet').innerHTML=`<h2>설정</h2><input id="who" placeholder="조사자 이름" value="${esc(get('who'))}">
@@ -752,19 +784,21 @@ async function thumb(blob){
 
 let busy=false;
 $('out').onclick=async()=>{
- if(!list.length)return alert('조사한 건물이 없습니다.');
+ const items=cur(),sn=sname();
+ if(!items.length)return alert('현재 조사에 등록한 건물이 없습니다.');
  if(busy)return;busy=true;$('out').textContent='만드는 중…';
  try{
-  const zip=new JSZip(),wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('조사조서',{views:[{state:'frozen',ySplit:1}]});
+  const zip=new JSZip(),wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('조사조서',{views:[{state:'frozen',ySplit:2}]});
   const heads=['연번','지번주소','건물기호','PNU','도로명주소','용도','재난유형','피해정도','메모','위도','경도','조사자','조사일시','사진수'];
-  const max=Math.max(0,...list.map(b=>b.photos.length));
+  const max=Math.max(0,...items.map(b=>b.photos.length));
   for(let i=1;i<=max;i++)heads.push('사진'+i);
+  ws.addRow([sn+' 조사조서']).font={bold:true,size:16};
   ws.addRow(heads).font={bold:true};
   [6,28,9,22,28,9,9,10,24,11,11,10,20,7].forEach((w,i)=>ws.getColumn(i+1).width=w);
   for(let i=0;i<max;i++)ws.getColumn(15+i).width=24;
   const who=b=>[...new Set(b.photos.map(p=>p.who).filter(Boolean))].join(', ');
   const at=b=>b.photos.length?b.photos[0].at:'';
-  for(const[n,b]of list.entries()){
+  for(const[n,b]of items.entries()){
    const row=ws.addRow([n+1,b.addr,b.letter,b.pnu,b.road,b.use,b.type,b.level,b.memo,b.lat,b.lng,who(b),at(b),b.photos.length]);
    row.alignment={vertical:'middle',wrapText:true};
    if(b.photos.length)row.height=125;
@@ -772,14 +806,14 @@ $('out').onclick=async()=>{
    for(const[i,p]of b.photos.entries()){
     zip.file(`사진/${name}_${b.id}/${name}_사진${i+1}.jpg`,p.blob);
     const t=await thumb(p.blob),r=160/Math.max(t.w,t.h);
-    ws.addImage(wb.addImage({base64:t.data,extension:'jpeg'}),{tl:{col:14+i+.02,row:n+1+.02},ext:{width:t.w*r,height:t.h*r}});
+    ws.addImage(wb.addImage({base64:t.data,extension:'jpeg'}),{tl:{col:14+i+.02,row:n+2+.02},ext:{width:t.w*r,height:t.h*r}});
    }
   }
   zip.file('조사조서.xlsx',await wb.xlsx.writeBuffer());
-  const files=shapefile(list,[['NO',6,b=>list.indexOf(b)+1],['PNU',19,b=>b.pnu],['ADDR',150,b=>b.addr],['BLD',2,b=>b.letter],['ROAD',150,b=>b.road],['USE',20,b=>b.use],['DTYPE',20,b=>b.type],['DLEVEL',20,b=>b.level],['MEMO',254,b=>b.memo],['PHOTOS',4,b=>b.photos.length],['WHO',60,who],['SDATE',19,at],['BID',20,b=>b.id]]);
+  const files=shapefile(items,[['NO',6,b=>items.indexOf(b)+1],['PNU',19,b=>b.pnu],['ADDR',150,b=>b.addr],['BLD',2,b=>b.letter],['ROAD',150,b=>b.road],['USE',20,b=>b.use],['DTYPE',20,b=>b.type],['DLEVEL',20,b=>b.level],['MEMO',254,b=>b.memo],['PHOTOS',4,b=>b.photos.length],['WHO',60,who],['SDATE',19,at],['BID',20,b=>b.id],['SURVEY',120,()=>sn]]);
   for(const[ext,data]of Object.entries(files))zip.file('shp/survey.'+ext,data);
   const a=document.createElement('a');a.href=URL.createObjectURL(await zip.generateAsync({type:'blob'}));
-  a.download=`현장조사_${time(new Date()).replace(/\D/g,'')}.zip`;a.click();
+  a.download=`${sn.replace(/[\\/:*?"<>|]/g,'_')}_${time(new Date()).replace(/\D/g,'')}.zip`;a.click();
  }catch(e){console.error(e);alert('내려받기 파일을 만들지 못했습니다: '+(e&&e.message||e))}
  busy=false;$('out').textContent='내려받기';
 };
@@ -787,6 +821,6 @@ $('out').onclick=async()=>{
 tiles();
 const open=indexedDB.open('survey',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('b',{keyPath:'id'});
-open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');list=all.filter(x=>x!==c);if(c){['who','key'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}draw();navigator.storage?.persist?.()};
+open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');list=all.filter(x=>x!==c);if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}title();draw();navigator.storage?.persist?.()};
 open.onerror=()=>alert('저장 기능을 사용할 수 없습니다. 시크릿 모드를 끄고 다시 여세요.');
 </script></body></html>
