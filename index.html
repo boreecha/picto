@@ -584,6 +584,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 <style>
 :root{--bg:#fff;--ink:#14263d;--line:#b9c4d2;--tag:#ffd100;color-scheme:light dark}
@@ -602,7 +604,7 @@ input:not([type=file]),select,textarea{width:100%}
 .tag{background:#ffd100;color:#14263d;border:2px solid #14263d;border-radius:4px;font-weight:800;text-align:center;line-height:24px}
 @media(min-width:900px){body{display:grid;grid-template-columns:minmax(0,1fr) 380px;grid-template-rows:auto minmax(0,1fr)}header{grid-column:1/-1}#map{min-height:0}#sheet{max-height:none;min-height:0;border-top:0;border-left:4px solid var(--tag)}}
 </style></head><body>
-<header><button id="sv" style="flex:1;min-width:0;font-weight:700;text-align:left">재난 현장조사</button><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
+<header><button id="sv" style="flex:1;min-width:0;font-weight:700;text-align:left">재난 현장조사</button><button id="shp">SHP</button><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
 <div id="map"></div>
 <section id="sheet">지도에서 조사할 집의 지붕을 누르세요.</section>
 <script>
@@ -698,10 +700,10 @@ function edit(b){
  };
  b.photos.forEach((p,i)=>{
   const m=new Image();m.src=URL.createObjectURL(p.blob);m.onload=()=>URL.revokeObjectURL(m.src);
-  m.onclick=async()=>{if(confirm('이 사진을 삭제할까요?')){b.photos.splice(i,1);await save(b);edit(b)}};
+  m.onclick=async()=>{if(await sure('이 사진을 삭제할까요?')){b.photos.splice(i,1);await save(b);edit(b)}};
   $('sheet').querySelector('.ph').appendChild(m);
  });
- $('del').onclick=async()=>{if(confirm('건물과 사진을 모두 삭제할까요?')){await done(store('readwrite').delete(b.id));list=list.filter(x=>x!==b);draw();$('sheet').textContent='삭제했습니다.'}};
+ $('del').onclick=async()=>{if(await sure('건물과 사진을 모두 삭제할까요?')){await done(store('readwrite').delete(b.id));list=list.filter(x=>x!==b);draw();$('sheet').textContent='삭제했습니다.'}};
 }
 
 const time=d=>new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19).replace('T',' ');
@@ -739,7 +741,7 @@ $('sv').onclick=()=>{
   const names=[...$('svs').querySelectorAll(':checked')].map(c=>c.value);
   if(!names.length)return alert('삭제할 조사를 체크하세요.');
   const gone=names.flatMap(of);
-  if(!confirm(`${names.join(', ')}\n건물 ${gone.length}동과 사진을 삭제합니다. 되돌릴 수 없습니다. 내려받기를 마쳤습니까?`))return;
+  if(!await sure(`${names.join(', ')}\n건물 ${gone.length}동과 사진을 삭제합니다. 되돌릴 수 없습니다. 내려받기를 마쳤습니까?`))return;
   try{
    for(const b of gone){await done(store('readwrite').delete(b.id));list=list.filter(x=>x!==b)}
    if(names.includes(sname())){put('survey',list.length?list[list.length-1].survey||OLD:OLD);await keep();if(parcel)map.removeLayer(parcel)}
@@ -819,9 +821,86 @@ $('out').onclick=async()=>{
  busy=false;$('out').textContent='내려받기';
 };
 
+const DEFS={5187:129,5186:127,5185:125};
+const crs=c=>c==='5179'?'+proj=tmerc +lat_0=38 +lon_0=127.5 +k=0.9996 +x_0=1000000 +y_0=2000000 +ellps=GRS80 +units=m +no_defs':c==='5174'?'+proj=tmerc +lat_0=38 +lon_0=127.0028902777778 +k=1 +x_0=200000 +y_0=500000 +ellps=bessel +towgs84=-115.80,474.99,674.11,1.16,-2.31,-1.63,6.43 +units=m +no_defs':`+proj=tmerc +lat_0=38 +lon_0=${DEFS[c]} +k=1 +x_0=200000 +y_0=600000 +ellps=GRS80 +units=m +no_defs`;
+const layers={},canvas=L.canvas();
+const inKorea=q=>q&&q[0]>123&&q[0]<133&&q[1]>32&&q[1]<40;
+const first=a=>typeof a[0]==='number'?a:first(a[0]);
+const move=(a,t)=>typeof a[0]==='number'?t.forward([a[0],a[1]]):a.map(x=>move(x,t));
+function show(rec){
+ if(layers[rec.id])map.removeLayer(layers[rec.id].gl);
+ const gl=L.geoJSON(rec.fc,{renderer:canvas,style:{color:'#00e5ff',weight:2,fillOpacity:.1},
+  pointToLayer:(f,ll)=>L.circleMarker(ll,{renderer:canvas,radius:7,color:'#00e5ff',fillOpacity:.6}),
+  onEachFeature:(f,l)=>l.on('click',e=>{
+   L.DomEvent.stopPropagation(e);token++;
+   $('sheet').innerHTML=`<h2>${esc(rec.name)}</h2>${Object.entries(f.properties||{}).map(([k,v])=>`<div><b>${esc(k)}</b> ${esc(v)}</div>`).join('')}<button class="main" id="here">이 위치 조사 등록</button>`;
+   $('here').onclick=()=>map.fire('click',{latlng:e.latlng});
+  })}).addTo(map);
+ layers[rec.id]={rec,gl};
+}
+async function load(file,enc,cs){
+ const utf=new TextDecoder('utf-8',{fatal:true});
+ const zip=await JSZip.loadAsync(file,{decodeFileName:b=>{try{return utf.decode(b)}catch(e){return new TextDecoder('euc-kr').decode(b)}}});
+ const files=Object.values(zip.files).filter(f=>!f.dir&&!f.name.startsWith('__MACOSX'));
+ const names=files.filter(f=>/\.shp$/i.test(f.name)).map(f=>f.name);
+ if(!names.length)throw new Error('ZIP 안에 .shp 파일이 없습니다.');
+ let last;
+ for(const n of names){
+  const stem=n.slice(0,-4).toLowerCase();
+  const part=ext=>files.find(f=>f.name.toLowerCase()===stem+ext);
+  const text=async ext=>part(ext)?part(ext).async('string'):'';
+  const prj=await text('.prj'),cpg=await text('.cpg');
+  const code=enc==='auto'?(/utf/i.test(cpg)?'utf-8':'euc-kr'):enc;
+  const geoms=shp.parseShp(await part('.shp').async('arraybuffer'));
+  const props=part('.dbf')?shp.parseDbf(await part('.dbf').async('arraybuffer'),code):geoms.map(()=>({}));
+  const fc=shp.combine([geoms,props]);
+  fc.features=fc.features.filter(f=>f.geometry);
+  if(!fc.features.length)continue;
+  const xy=first(fc.features[0].geometry.coordinates);
+  if(!inKorea(xy)){
+   const tries=cs==='auto'?[prj,...['5187','5186','5185','5179','5174'].map(crs)].filter(Boolean):[crs(cs)];
+   let t;for(const d of tries){try{const p=proj4(d,'EPSG:4326');if(inKorea(p.forward([xy[0],xy[1]]))){t=p;break}}catch(e){}}
+   if(!t)throw new Error('좌표계를 알 수 없습니다. 좌표계를 직접 선택하세요.');
+   fc.features.forEach(f=>f.geometry.coordinates=move(f.geometry.coordinates,t));
+  }
+  const name=n.split('/').pop().slice(0,-4).normalize('NFC');
+  last={id:'_shp_'+name,name,fc};
+  show(last);
+  await done(store('readwrite').put(last));
+ }
+ if(!last)throw new Error('표시할 도형이 없습니다.');
+ map.fitBounds(layers[last.id].gl.getBounds(),{maxZoom:18});
+}
+function sure(msg){return new Promise(ok=>{
+ const d=document.createElement('dialog');
+ d.innerHTML='<p style="white-space:pre-line"></p><div class="row"><button>취소</button><button class="main">삭제</button></div>';
+ d.firstChild.textContent=msg;document.body.appendChild(d);
+ const end=v=>{d.close();d.remove();ok(v)},[no,yes]=d.querySelectorAll('button');
+ no.onclick=()=>end(false);yes.onclick=()=>end(true);d.oncancel=()=>end(false);d.showModal();
+})}
+function shpPanel(){
+ token++;
+ $('sheet').innerHTML=`<h2>시설물 SHP</h2><div class="row"><select id="cs"><option value="auto">좌표계 자동</option>${['5187','5186','5185','5179','5174'].map(c=>`<option value="${c}">EPSG:${c}</option>`).join('')}</select><select id="enc"><option value="auto">한글 자동</option><option value="euc-kr">CP949</option><option value="utf-8">UTF-8</option></select></div>
+ <label class="shot">SHP ZIP 불러오기<input id="zf" type="file" accept=".zip" hidden></label><div id="ls"></div>`;
+ Object.values(layers).forEach(({rec,gl})=>{
+  const row=document.createElement('div');row.className='row';
+  row.innerHTML='<button></button><button style="flex:none">삭제</button>';
+  row.firstChild.textContent=`${rec.name} (${rec.fc.features.length}개)`;
+  row.firstChild.onclick=()=>map.fitBounds(gl.getBounds(),{maxZoom:18});
+  row.lastChild.onclick=async()=>{if(!await sure(rec.name+' 레이어를 삭제할까요?'))return;await done(store('readwrite').delete(rec.id));map.removeLayer(gl);delete layers[rec.id];shpPanel()};
+  $('ls').appendChild(row);
+ });
+ $('zf').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const enc=$('enc').value,cs=$('cs').value;
+  try{await load(f,enc,cs);shpPanel()}catch(x){alert('불러오지 못했습니다: '+x.message);e.target.value=''}
+ };
+}
+$('shp').onclick=shpPanel;
+
 tiles();
 const open=indexedDB.open('survey',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('b',{keyPath:'id'});
-open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');list=all.filter(x=>x!==c).map(nfc);if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}title();draw();navigator.storage?.persist?.()};
+open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');all.filter(x=>x.id.startsWith('_shp_')).forEach(show);list=all.filter(x=>!x.id.startsWith('_')).map(nfc);if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}title();draw();navigator.storage?.persist?.()};
 open.onerror=()=>alert('저장 기능을 사용할 수 없습니다. 시크릿 모드를 끄고 다시 여세요.');
 </script></body></html>
