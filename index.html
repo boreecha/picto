@@ -757,8 +757,33 @@ $('set').onclick=()=>{
  $('who').oninput=$('key').oninput=keep;
  $('ok').onclick=async()=>{await keep();tiles();$('sheet').textContent='저장했습니다. 지도에서 집을 누르세요.'};
 };
-$('me').onclick=()=>map.locate({setView:true,maxZoom:18,enableHighAccuracy:true});
-map.on('locationfound',e=>{if(me)map.removeLayer(me);me=L.circle(e.latlng,{radius:e.accuracy,interactive:false}).addTo(map)});
+let dot,heading=null,center=false,compass=false;
+function turn(){
+ const t=dot&&dot.getElement()&&dot.getElement().querySelector('g');
+ if(t&&heading!==null){t.style.display='';t.setAttribute('transform',`rotate(${heading} 24 24)`)}
+}
+function orient(e){
+ let h=e.webkitCompassHeading;
+ if(h===undefined){if(!e.absolute||e.alpha===null)return;h=360-e.alpha}
+ heading=(h+(screen.orientation?.angle||0))%360;turn();
+}
+$('me').onclick=async()=>{
+ if(!compass&&window.DeviceOrientationEvent){
+  try{
+   if(DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')throw 0;
+   addEventListener('ondeviceorientationabsolute' in window?'deviceorientationabsolute':'deviceorientation',orient);compass=true;
+  }catch(e){$('sheet').textContent='방향 센서를 쓸 수 없어 위치만 표시합니다.'}
+ }
+ center=true;map.stopLocate();map.locate({watch:true,enableHighAccuracy:true});
+};
+map.on('locationfound',e=>{
+ if(!me){
+  me=L.circle(e.latlng,{radius:e.accuracy,interactive:false,color:'#e11',weight:1,fillOpacity:.08}).addTo(map);
+  dot=L.marker(e.latlng,{interactive:false,icon:L.divIcon({className:'',iconSize:[48,48],html:'<svg width="48" height="48" viewBox="0 0 48 48"><g style="display:none"><path d="M24 1L32 15H16Z" fill="#e11" stroke="#fff" stroke-width="2"/></g><circle cx="24" cy="24" r="9" fill="#e11" stroke="#fff" stroke-width="3"/></svg>'})}).addTo(map);
+ }
+ me.setLatLng(e.latlng).setRadius(e.accuracy);dot.setLatLng(e.latlng);turn();
+ if(center){map.setView(e.latlng,18);center=false}
+});
 map.on('locationerror',()=>alert('위치를 확인할 수 없습니다. 위치 권한과 https 주소인지 확인하세요.'));
 
 const enc=new TextEncoder();
