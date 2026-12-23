@@ -584,6 +584,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 <style>
 :root{--bg:#fff;--ink:#14263d;--line:#b9c4d2;--tag:#ffd100;color-scheme:light dark}
 @media(prefers-color-scheme:dark){:root{--bg:#14263d;--ink:#eef3f9;--line:#45607f}}
@@ -725,22 +726,62 @@ $('me').onclick=()=>map.locate({setView:true,maxZoom:18,enableHighAccuracy:true}
 map.on('locationfound',e=>{if(me)map.removeLayer(me);me=L.circle(e.latlng,{radius:e.accuracy,interactive:false}).addTo(map)});
 map.on('locationerror',()=>alert('위치를 확인할 수 없습니다. 위치 권한과 https 주소인지 확인하세요.'));
 
+const enc=new TextEncoder();
+function shapefile(rows,fields){
+ const n=rows.length,shp=new DataView(new ArrayBuffer(100+28*n)),shx=new DataView(new ArrayBuffer(100+8*n));
+ const xs=rows.map(r=>r.lng),ys=rows.map(r=>r.lat),box=[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
+ [shp,shx].forEach(v=>{v.setInt32(0,9994);v.setInt32(24,v.byteLength/2);v.setInt32(28,1000,true);v.setInt32(32,1,true);box.forEach((x,i)=>v.setFloat64(36+8*i,x,true))});
+ rows.forEach((r,i)=>{const o=100+28*i;shp.setInt32(o,i+1);shp.setInt32(o+4,10);shp.setInt32(o+8,1,true);shp.setFloat64(o+12,r.lng,true);shp.setFloat64(o+20,r.lat,true);shx.setInt32(100+8*i,o/2);shx.setInt32(104+8*i,10)});
+ const head=33+32*fields.length,len=1+fields.reduce((a,f)=>a+f[1],0),dbf=new Uint8Array(head+len*n+1),d=new DataView(dbf.buffer),now=new Date();
+ dbf.set([3,now.getFullYear()-1900,now.getMonth()+1,now.getDate()]);d.setUint32(4,n,true);d.setUint16(8,head,true);d.setUint16(10,len,true);
+ fields.forEach((f,i)=>{const o=32+32*i;dbf.set(enc.encode(f[0]),o);dbf[o+11]=67;dbf[o+16]=f[1]});
+ dbf[head-1]=13;dbf[dbf.length-1]=26;
+ rows.forEach((r,i)=>{let o=head+len*i;dbf[o++]=32;fields.forEach(([,size,val])=>{
+  dbf.fill(32,o,o+size);let used=0;
+  for(const ch of String(val(r)??'').replace(/[\r\n]+/g,' ')){const b=enc.encode(ch);if(used+b.length>size)break;dbf.set(b,o+used);used+=b.length}
+  o+=size})});
+ return{shp:shp.buffer,shx:shx.buffer,dbf,cpg:'UTF-8',prj:'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174532925199433]]'};
+}
+
+async function thumb(blob){
+ const im=await createImageBitmap(blob),r=Math.min(1,480/Math.max(im.width,im.height)),c=document.createElement('canvas');
+ c.width=Math.round(im.width*r);c.height=Math.round(im.height*r);
+ c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+ return{data:c.toDataURL('image/jpeg',.75),w:c.width,h:c.height};
+}
+
+let busy=false;
 $('out').onclick=async()=>{
  if(!list.length)return alert('조사한 건물이 없습니다.');
- const zip=new JSZip(),cell=v=>{v=String(v??'');if(/^[=+@-]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};
- const rows=[['지번주소','건물기호','PNU','도로명주소','용도','재난유형','피해정도','메모','위도','경도','건물ID','사진파일','촬영일시','조사자']];
- list.forEach(b=>{
-  const clean=s=>s.replace(/[\\/:*?"<>|]/g,'_'),name=clean(`${b.addr}[${b.letter}]`),dir=`${name}_${b.id}`;
-  const info=[b.addr,b.letter,b.pnu?"'"+b.pnu:'',b.road,b.use,b.type,b.level,b.memo,b.lat,b.lng,b.id];
-  (b.photos.length?b.photos:[null]).forEach((p,i)=>{
-   const fn=p?`${dir}/${name}_${p.at.replace(/\D/g,'')}_${i+1}.jpg`:'';
-   if(p)zip.file(fn,p.blob);
-   rows.push([...info,fn,p?p.at:'',p?p.who:'']);
-  });
- });
- zip.file('조사목록.csv','\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n'));
- const a=document.createElement('a');a.href=URL.createObjectURL(await zip.generateAsync({type:'blob'}));
- a.download=`현장조사_${time(new Date()).replace(/\D/g,'')}.zip`;a.click();
+ if(busy)return;busy=true;$('out').textContent='만드는 중…';
+ try{
+  const zip=new JSZip(),wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('조사조서',{views:[{state:'frozen',ySplit:1}]});
+  const heads=['연번','지번주소','건물기호','PNU','도로명주소','용도','재난유형','피해정도','메모','위도','경도','조사자','조사일시','사진수'];
+  const max=Math.max(0,...list.map(b=>b.photos.length));
+  for(let i=1;i<=max;i++)heads.push('사진'+i);
+  ws.addRow(heads).font={bold:true};
+  [6,28,9,22,28,9,9,10,24,11,11,10,20,7].forEach((w,i)=>ws.getColumn(i+1).width=w);
+  for(let i=0;i<max;i++)ws.getColumn(15+i).width=24;
+  const who=b=>[...new Set(b.photos.map(p=>p.who).filter(Boolean))].join(', ');
+  const at=b=>b.photos.length?b.photos[0].at:'';
+  for(const[n,b]of list.entries()){
+   const row=ws.addRow([n+1,b.addr,b.letter,b.pnu,b.road,b.use,b.type,b.level,b.memo,b.lat,b.lng,who(b),at(b),b.photos.length]);
+   row.alignment={vertical:'middle',wrapText:true};
+   if(b.photos.length)row.height=125;
+   const name=`${b.addr}[${b.letter}]`.replace(/[\\/:*?"<>|]/g,'_');
+   for(const[i,p]of b.photos.entries()){
+    zip.file(`사진/${name}_${b.id}/${name}_사진${i+1}.jpg`,p.blob);
+    const t=await thumb(p.blob),r=160/Math.max(t.w,t.h);
+    ws.addImage(wb.addImage({base64:t.data,extension:'jpeg'}),{tl:{col:14+i+.02,row:n+1+.02},ext:{width:t.w*r,height:t.h*r}});
+   }
+  }
+  zip.file('조사조서.xlsx',await wb.xlsx.writeBuffer());
+  const files=shapefile(list,[['NO',6,b=>list.indexOf(b)+1],['PNU',19,b=>b.pnu],['ADDR',150,b=>b.addr],['BLD',2,b=>b.letter],['ROAD',150,b=>b.road],['USE',20,b=>b.use],['DTYPE',20,b=>b.type],['DLEVEL',20,b=>b.level],['MEMO',254,b=>b.memo],['PHOTOS',4,b=>b.photos.length],['WHO',60,who],['SDATE',19,at],['BID',20,b=>b.id]]);
+  for(const[ext,data]of Object.entries(files))zip.file('shp/survey.'+ext,data);
+  const a=document.createElement('a');a.href=URL.createObjectURL(await zip.generateAsync({type:'blob'}));
+  a.download=`현장조사_${time(new Date()).replace(/\D/g,'')}.zip`;a.click();
+ }catch(e){console.error(e);alert('내려받기 파일을 만들지 못했습니다: '+(e&&e.message||e))}
+ busy=false;$('out').textContent='내려받기';
 };
 
 tiles();
