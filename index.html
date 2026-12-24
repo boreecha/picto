@@ -584,7 +584,6 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -994,52 +993,105 @@ function shpPanel(){
 }
 $('shp').onclick=shpPanel;
 
-let tileRec=null,tileLayer=null,sqlLib=null;
+let tileRec=null,tileLayer=null;
+// MBTiles(SQLite)를 통째로 올리지 않고 필요한 페이지만 잘라 읽는다
 async function openTiles(blob){
- sqlLib=sqlLib||await initSqlJs({locateFile:f=>'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/'+f});
- const sq=new sqlLib.Database(new Uint8Array(await blob.arrayBuffer()));
- const r=sq.exec('select min(zoom_level),max(zoom_level) from tiles')[0].values[0];
- if(r[0]===null){sq.close();throw new Error('타일이 없습니다.')}
- const meta={};const m=sq.exec('select name,value from metadata')[0];if(m)m.values.forEach(([k,v])=>meta[k]=v);
- if(/pbf|mvt/.test(meta.format||'')){sq.close();throw new Error('벡터 타일은 지원하지 않습니다.')}
- let b=meta.bounds?meta.bounds.split(',').map(Number):null;
- if(!b){
-  const z=r[1],n=2**z,[x0,x1,y0,y1]=sq.exec(`select min(tile_column),max(tile_column),min(tile_row),max(tile_row) from tiles where zoom_level=${z}`)[0].values[0];
-  const lat=y=>Math.atan(Math.sinh(Math.PI*(2*y/n-1)))*180/Math.PI;
-  b=[x0/n*360-180,lat(y0),(x1+1)/n*360-180,lat(y1+1)];
+ const read=async(a,n)=>new Uint8Array(await blob.slice(a,a+n).arrayBuffer());
+ const h=await read(0,100);
+ if(new TextDecoder().decode(h.slice(0,15))!=='SQLite format 3')throw new Error('MBTiles 파일이 아닙니다.');
+ const size=(h[16]<<8|h[17])===1?65536:(h[16]<<8|h[17]),U=size-h[20];
+ const page=n=>read((n-1)*size,size);
+ const uint=(a,o,n)=>{let v=0;for(let i=0;i<n;i++)v=v*256+a[o+i];return v};
+ const varint=(a,o)=>{let v=0;for(let i=0;i<8;i++){const c=a[o++];v=v*128+(c&127);if(c<128)return[v,o]}return[v*256+a[o],o+1]};
+ // 표의 모든 행 위치를 방문
+ async function walk(n,row){
+  const p=await page(n),b=n===1?100:0,inner=p[b]===5,count=uint(p,b+3,2),ptr=b+(inner?12:8);
+  if(inner){
+   const kids=Array.from({length:count},(_,i)=>uint(p,uint(p,ptr+2*i,2),4));kids.push(uint(p,b+8,4));
+   for(let i=0;i<kids.length;i+=16)await Promise.all(kids.slice(i,i+16).map(k=>walk(k,row)));
+  }else if(p[b]===13)for(let i=0;i<count;i++){const o=uint(p,ptr+2*i,2);row(p,o,n)}
+  else throw new Error('지원하지 않는 파일 구조입니다.');
  }
- return{sq,min:r[0],max:r[1],bounds:L.latLngBounds([b[1],b[0]],[b[3],b[2]])};
+ function cell(p,o){
+  let P,x;[P,o]=varint(p,o);[x,o]=varint(p,o);
+  let local=P;
+  if(P>U-35){const M=Math.floor((U-12)*32/255)-23,K=M+(P-M)%(U-4);local=K<=U-35?K:M}
+  return{P,start:o,local};
+ }
+ function cols(p,start){
+  let[hs,o]=varint(p,start),body=start+hs,t;const out=[];
+  while(o<start+hs){
+   [t,o]=varint(p,o);
+   const n=t>=12?Math.floor((t-12)/2):[0,1,2,3,4,6,8,8,0,0][t];
+   out.push({t,n,at:body-start});body+=n;
+  }
+  return out;
+ }
+ const value=(a,c,base)=>c.t===8?0:c.t===9?1:c.t>=13&&c.t%2?new TextDecoder().decode(a.slice(base+c.at,base+c.at+c.n)):uint(a,base+c.at,c.n);
+ async function payload(n,o){
+  const p=await page(n),{P,start,local}=cell(p,o),out=new Uint8Array(P);
+  out.set(p.subarray(start,start+local));
+  let got=local,next=local<P?uint(p,start+local,4):0;
+  while(next&&got<P){const q=await page(next),len=Math.min(U-4,P-got);out.set(q.subarray(4,4+len),got);got+=len;next=uint(q,0,4)}
+  return out;
+ }
+ const tables={},found=[];
+ await walk(1,(p,o,n)=>found.push([n,o]));
+ for(const[n,o]of found){const r=await payload(n,o),c=cols(r,0);if(value(r,c[0],0)==='table')tables[value(r,c[1],0).toLowerCase()]={root:value(r,c[3],0),sql:value(r,c[4],0)}}
+ const t=tables.tiles;
+ if(!t)throw new Error('tiles 표가 없는 형식입니다. QGIS의 XYZ 타일(MBTiles)로 다시 만들어 주세요.');
+ const names=t.sql.slice(t.sql.indexOf('(')+1).split(',').map(x=>x.trim().split(/\s+/)[0].replace(/["`\[\]]/g,'').toLowerCase());
+ const [iz,ix,iy,id]=['zoom_level','tile_column','tile_row','tile_data'].map(k=>names.indexOf(k));
+ const index=new Map(),zs={};
+ await walk(t.root,(p,o,n)=>{
+  const{start}=cell(p,o),c=cols(p,start),z=value(p,c[iz],start),x=value(p,c[ix],start),y=value(p,c[iy],start);
+  index.set(`${z}/${x}/${y}`,[n,o]);
+  const r=zs[z]||(zs[z]=[x,x,y,y]);r[0]=Math.min(r[0],x);r[1]=Math.max(r[1],x);r[2]=Math.min(r[2],y);r[3]=Math.max(r[3],y);
+ });
+ if(!index.size)throw new Error('타일이 없습니다.');
+ const meta={};
+ if(tables.metadata){const rows=[];await walk(tables.metadata.root,(p,o,n)=>rows.push([n,o]));for(const[n,o]of rows){const r=await payload(n,o),c=cols(r,0);meta[value(r,c[0],0)]=value(r,c[1],0)}}
+ if(/pbf|mvt/.test(meta.format||''))throw new Error('벡터 타일은 지원하지 않습니다.');
+ const levels=Object.keys(zs).map(Number),min=Math.min(...levels),max=Math.max(...levels);
+ let b=meta.bounds?meta.bounds.split(',').map(Number):null;
+ if(!b){const n=2**max,[x0,x1,y0,y1]=zs[max],lat=y=>Math.atan(Math.sinh(Math.PI*(2*y/n-1)))*180/Math.PI;b=[x0/n*360-180,lat(y0),(x1+1)/n*360-180,lat(y1+1)]}
+ const get=async(z,x,y)=>{const at=index.get(`${z}/${x}/${y}`);if(!at)return null;const r=await payload(...at),c=cols(r,0)[id];return r.subarray(c.at,c.at+c.n)};
+ return{get,min,max,sq:{close(){}},bounds:L.latLngBounds([b[1],b[0]],[b[3],b[2]])};
 }
 function apply(opacity){
  if(tileLayer)map.removeLayer(tileLayer);
- const{sq,min,max,bounds}=tileRec.t;
- const G=L.GridLayer.extend({createTile(c){
+ const{get,min,max,bounds}=tileRec.t;
+ const G=L.GridLayer.extend({createTile(c,ready){
   const img=document.createElement('img');
-  const st=sq.prepare('select tile_data from tiles where zoom_level=? and tile_column=? and tile_row=?',[c.z,c.x,2**c.z-1-c.y]);
-  if(st.step()){const u=URL.createObjectURL(new Blob([st.get()[0]],{type:'image/jpeg'}));img.onload=img.onerror=()=>URL.revokeObjectURL(u);img.src=u}
-  else img.style.visibility='hidden';
-  st.free();return img;
+  get(c.z,c.x,2**c.z-1-c.y).then(d=>{
+   if(!d){img.style.visibility='hidden';return ready(null,img)}
+   const u=URL.createObjectURL(new Blob([d],{type:'image/jpeg'}));
+   img.onload=img.onerror=()=>{URL.revokeObjectURL(u);ready(null,img)};img.src=u;
+  }).catch(e=>ready(e,img));
+  return img;
  }});
- tileLayer=new G({minNativeZoom:min,maxNativeZoom:max,minZoom:Math.max(0,min-3),maxZoom:19,bounds,opacity,zIndex:2}).addTo(map);
+ tileLayer=new G({minNativeZoom:min,maxNativeZoom:max,minZoom:Math.max(0,min-3),maxZoom:19,bounds,opacity,zIndex:2,updateWhenIdle:true,keepBuffer:1}).addTo(map);
 }
 async function restoreTiles(rec){
- try{tileRec={...rec,t:await openTiles(rec.blob)};if(rec.on)apply(rec.opacity);refresh()}
+ try{tileRec={...rec,t:await openTiles(rec.blob)};
+  if(get('tileon'))tileRec.on=get('tileon')==='1';if(get('tileop'))tileRec.opacity=+get('tileop');if(rec.on)apply(rec.opacity);refresh()}
  catch(e){$('sheet').textContent='저장한 타일지도를 열지 못했습니다. 인터넷 연결을 확인하고 새로고침하세요.'}
 }
-const saveTile=()=>{const{t,...rec}=tileRec;return done(store('readwrite').put(rec))};
+const saveFile=()=>{const{t,...rec}=tileRec;put('tileon','1');put('tileop','1');return new Promise((ok,no)=>{const t=db.transaction('b','readwrite');t.oncomplete=ok;t.onabort=t.onerror=()=>no(t.error);t.objectStore('b').put(rec)})};
+const saveTile=async()=>{put('tileon',tileRec.on?'1':'0');put('tileop',String(tileRec.opacity))};
 function tilePanel(){
  token++;
  $('sheet').innerHTML=`<h2>타일지도</h2><label class="shot">MBTiles 파일 선택<input id="mf" type="file" hidden></label><div id="ti"></div>`;
  $('mf').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
-  if(f.size>150*1048576){$('ti').textContent=`파일이 ${Math.round(f.size/1048576)}MB입니다. 휴대폰이 멈출 수 있어 150MB 이하만 불러옵니다. 지역이나 확대 단계를 줄여 주세요.`;return}
-  $('ti').textContent=`${f.name} (${Math.round(f.size/1048576)}MB) 여는 중…`;
+  if(f.size>1024*1048576){$('ti').textContent=`파일이 ${Math.round(f.size/1048576)}MB입니다. 휴대폰이 멈출 수 있어 1GB 이하만 불러옵니다. 지역이나 확대 단계를 줄여 주세요.`;return}
+  $('ti').textContent=`${f.name} (${Math.round(f.size/1048576)}MB) 여는 중…`;navigator.storage?.persist?.();
   try{
    const t=await openTiles(f);
    if(tileRec)tileRec.t.sq.close();
    tileRec={id:'_tile',name:f.name,blob:f,on:true,opacity:1,t};
    apply(1);map.fitBounds(t.bounds);
-   try{await saveTile()}catch(x){alert('지도는 적용했지만 저장공간이 부족해 새로고침하면 다시 선택해야 합니다.')}
+   try{await saveFile()}catch(x){alert('지도는 적용했지만 저장공간이 부족해 새로고침하면 다시 선택해야 합니다.')}
    tilePanel();
   }catch(x){$('ti').textContent='열지 못했습니다: '+x.message}
  };
