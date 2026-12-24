@@ -590,12 +590,12 @@ svg.leaflet-image-layer.leaflet-interactive path {
 <style>
 :root{--bg:#fff;--ink:#14263d;--line:#b9c4d2;--tag:#ffd100;color-scheme:light dark}
 @media(prefers-color-scheme:dark){:root{--bg:#14263d;--ink:#eef3f9;--line:#45607f}}
-*{box-sizing:border-box}html,body{height:100%;margin:0}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{height:100dvh}
 body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,"Malgun Gothic",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 header{display:flex;flex-wrap:wrap;gap:6px;padding:6px}header b{flex:1;align-self:center}
 button,input,select,textarea,.shot{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px}
 #map{flex:1;min-height:150px}
-#sheet{max-height:55%;overflow:auto;padding:10px;border-top:4px solid var(--tag)}
+#sheet{max-height:55%;overflow:auto;-webkit-overflow-scrolling:touch;padding:10px 10px 40px;border-top:4px solid var(--tag)}
 #sheet h2{font-size:1.1rem;margin:0 0 8px}
 .row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.row>*{flex:1}
 input:not([type=file]),select,textarea{width:100%}
@@ -614,6 +614,7 @@ input:not([type=file]),select,textarea{width:100%}
 .ly .sw{width:14px;height:14px;border:1px solid #0006;flex:none}
 .ly .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ly button,.ly i{width:28px;flex:none;padding:4px 0;text-align:center}
+@media(max-width:480px){header{flex-wrap:nowrap;gap:3px;padding:4px}header button{padding:8px 6px;font-size:13px;white-space:nowrap;flex:none}header #sv{flex:1;overflow:hidden;text-overflow:ellipsis}}
 </style></head><body>
 <header><button id="sv" style="flex:1;min-width:0;font-weight:700;text-align:left">재난 현장조사</button><button id="tile">타일</button><button id="shp">SHP</button><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
 <div id="map"></div>
@@ -1035,13 +1036,67 @@ async function openTiles(blob){
   while(next&&got<P){const q=await page(next),len=Math.min(U-4,P-got);out.set(q.subarray(4,4+len),got);got+=len;next=uint(q,0,4)}
   return out;
  }
- const tables={},found=[];
+ const tables={},idx=[],found=[];
  await walk(1,(p,o,n)=>found.push([n,o]));
- for(const[n,o]of found){const r=await payload(n,o),c=cols(r,0);if(value(r,c[0],0)==='table')tables[value(r,c[1],0).toLowerCase()]={root:value(r,c[3],0),sql:value(r,c[4],0)}}
+ for(const[n,o]of found){const r=await payload(n,o),c=cols(r,0);if(value(r,c[0],0)==='index'&&value(r,c[2],0).toLowerCase()==='tiles')idx.push({root:value(r,c[3],0),sql:c[4].t?value(r,c[4],0):''});if(value(r,c[0],0)==='table')tables[value(r,c[1],0).toLowerCase()]={root:value(r,c[3],0),sql:value(r,c[4],0)}}
  const t=tables.tiles;
  if(!t)throw new Error('tiles 표가 없는 형식입니다. QGIS의 XYZ 타일(MBTiles)로 다시 만들어 주세요.');
  const names=t.sql.slice(t.sql.indexOf('(')+1).split(',').map(x=>x.trim().split(/\s+/)[0].replace(/["`\[\]]/g,'').toLowerCase());
  const [iz,ix,iy,id]=['zoom_level','tile_column','tile_row','tile_data'].map(k=>names.indexOf(k));
+ async function readMeta(){
+  const meta={},rows=[];if(!tables.metadata)return meta;
+  await walk(tables.metadata.root,(p,o,n)=>rows.push([n,o]));
+  for(const[n,o]of rows){const r=await payload(n,o),c=cols(r,0);meta[value(r,c[0],0)]=value(r,c[1],0)}
+  return meta;
+ }
+ async function useIndex(){
+  const want=['zoom_level','tile_column','tile_row'];
+  const found=idx.map(i=>({root:i.root,keys:i.sql?i.sql.slice(i.sql.indexOf('(')+1,i.sql.lastIndexOf(')')).split(',').map(x=>x.trim().split(/\s+/)[0].replace(/["`\[\]]/g,'').toLowerCase()):/(unique|primary key)\s*\(\s*zoom_level\s*,\s*tile_column\s*,\s*tile_row\s*\)/i.test(t.sql)?want:[]})).find(i=>i.keys.length===3&&want.every(k=>i.keys.includes(k)));
+  const meta=await readMeta(),b=meta.bounds&&meta.bounds.split(',').map(Number);
+  if(!found||!b||!meta.minzoom||!meta.maxzoom)return null;
+  if(/pbf|mvt/.test(meta.format||''))throw new Error('벡터 타일은 지원하지 않습니다.');
+  const cache=new Map(),node=n=>{let v=cache.get(n);if(!v){v=page(n);cache.set(n,v);if(cache.size>400)cache.delete(cache.keys().next().value)}return v};
+  async function rowOf(key){
+   let n=found.root;
+   for(;;){
+    const p=await node(n),h=n===1?100:0,inner=p[h]===2,count=uint(p,h+3,2),ptr=h+(inner?12:8);
+    let lo=0,hi=count,next=0;
+    while(lo<hi){
+     const m=(lo+hi)>>1;let o=uint(p,ptr+2*m,2),P,child=0;
+     if(inner){child=uint(p,o,4);o+=4}
+     [P,o]=varint(p,o);
+     const c=cols(p,o);let d=0;
+     for(let i=0;i<3&&!d;i++)d=value(p,c[i],o)-key[i];
+     if(!d)return value(p,c[3],o);
+     if(d>0){hi=m;next=child}else lo=m+1;
+    }
+    if(!inner)return null;
+    n=lo<count?next:uint(p,h+8,4);
+   }
+  }
+  async function find(id){
+   let n=t.root;
+   for(;;){
+    const p=await node(n),h=n===1?100:0,inner=p[h]===5,count=uint(p,h+3,2),ptr=h+(inner?12:8);
+    let lo=0,hi=count;
+    while(lo<hi){
+     const m=(lo+hi)>>1;let o=uint(p,ptr+2*m,2),key;
+     if(inner)[key]=varint(p,o+4);else{[key,o]=varint(p,o);[key]=varint(p,o)}
+     if(key<id)lo=m+1;else hi=m;
+    }
+    if(!inner)return[n,uint(p,ptr+2*lo,2)];
+    n=lo<count?uint(p,uint(p,ptr+2*lo,2),4):uint(p,h+8,4);
+   }
+  }
+  const get=async(z,x,y)=>{
+   const by={zoom_level:z,tile_column:x,tile_row:y},row=await rowOf(found.keys.map(k=>by[k]));
+   if(row===null)return null;
+   const r=await payload(...await find(row)),c=cols(r,0)[id];return r.subarray(c.at,c.at+c.n);
+  };
+  return{get,min:+meta.minzoom,max:+meta.maxzoom,sq:{close(){}},bounds:L.latLngBounds([b[1],b[0]],[b[3],b[2]])};
+ }
+ const fast=await useIndex();
+ if(fast)return fast;
  const index=new Map(),zs={};
  await walk(t.root,(p,o,n)=>{
   const{start}=cell(p,o),c=cols(p,start),z=value(p,c[iz],start),x=value(p,c[ix],start),y=value(p,c[iy],start);
@@ -1096,8 +1151,8 @@ function tilePanel(){
   }catch(x){$('ti').textContent='열지 못했습니다: '+x.message}
  };
  if(!tileRec)return;
- $('ti').innerHTML=`<p><b></b></p><label>투명도 <input id="op" type="range" min="0.2" max="1" step="0.1" value="${tileRec.opacity}"></label>
- <button class="main" id="on">${tileRec.on?'적용 해제':'적용'}</button><div class="row"><button id="go">지도 위치로 이동</button><button id="tx">삭제</button></div>`;
+ $('ti').innerHTML=`<p><b></b></p><div class="row"><button id="go">지도 위치로 이동</button><button id="tx">삭제</button></div><label>투명도 <input id="op" type="range" min="0.2" max="1" step="0.1" value="${tileRec.opacity}"></label>
+ <button class="main" id="on">${tileRec.on?'적용 해제':'적용'}</button>`;
  $('ti').querySelector('b').textContent=`${tileRec.name} (확대 ${tileRec.t.min}~${tileRec.t.max})`;
  $('on').onclick=async()=>{tileRec.on=!tileRec.on;if(tileRec.on)apply(tileRec.opacity);else map.removeLayer(tileLayer);tilePanel();await saveTile()};
  $('op').oninput=e=>{tileRec.opacity=+e.target.value;if(tileRec.on)tileLayer.setOpacity(tileRec.opacity)};
