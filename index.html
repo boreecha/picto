@@ -584,6 +584,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -592,7 +593,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 @media(prefers-color-scheme:dark){:root{--bg:#14263d;--ink:#eef3f9;--line:#45607f}}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,"Malgun Gothic",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
-header{display:flex;gap:6px;padding:6px}header b{flex:1;align-self:center}
+header{display:flex;flex-wrap:wrap;gap:6px;padding:6px}header b{flex:1;align-self:center}
 button,input,select,textarea,.shot{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px}
 #map{flex:1;min-height:150px}
 #sheet{max-height:55%;overflow:auto;padding:10px;border-top:4px solid var(--tag)}
@@ -603,8 +604,19 @@ input:not([type=file]),select,textarea{width:100%}
 .ph{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.ph img{width:76px;height:76px;object-fit:cover;border-radius:4px}
 .tag{background:#ffd100;color:#14263d;border:2px solid #14263d;border-radius:4px;font-weight:800;text-align:center;line-height:24px}
 @media(min-width:900px){body{display:grid;grid-template-columns:minmax(0,1fr) 380px;grid-template-rows:auto minmax(0,1fr)}header{grid-column:1/-1}#map{min-height:0}#sheet{max-height:none;min-height:0;border-top:0;border-left:4px solid var(--tag)}}
+.lybox{background:var(--bg);border:1px solid var(--line);border-radius:4px;width:min(260px,72vw);overflow:hidden;font-size:14px}
+.lybox:has(>div[hidden]){width:auto}
+.lybox>div{max-height:32vh;overflow:auto}
+.lybox button{border:0;border-radius:0;padding:4px 8px;background:none}
+.lybox .ph2{display:block;width:100%;text-align:left;font-weight:700;background:rgba(127,140,160,.22)}
+.ly{display:flex;align-items:center;gap:6px;padding:3px 6px;border-top:1px solid var(--line);cursor:pointer}
+.ly.on{background:rgba(70,140,255,.25)}
+.ly input{width:16px;height:16px;margin:0;flex:none}
+.ly .sw{width:14px;height:14px;border:1px solid #0006;flex:none}
+.ly .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ly button,.ly i{width:28px;flex:none;padding:4px 0;text-align:center}
 </style></head><body>
-<header><button id="sv" style="flex:1;min-width:0;font-weight:700;text-align:left">재난 현장조사</button><button id="shp">SHP</button><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
+<header><button id="sv" style="flex:1;min-width:0;font-weight:700;text-align:left">재난 현장조사</button><button id="tile">타일</button><button id="shp">SHP</button><button id="me">내 위치</button><button id="set">설정</button><button id="out">내려받기</button></header>
 <div id="map"></div>
 <section id="sheet">지도에서 조사할 집의 지붕을 누르세요.</section>
 <script>
@@ -629,8 +641,9 @@ const marks=L.layerGroup().addTo(map);
 function tiles(){
  const k=get('key');
  [base,cad].forEach(l=>l&&map.removeLayer(l));
- base=L.tileLayer(k?`https://api.vworld.kr/req/wmts/1.0.0/${k}/Satellite/{z}/{y}/{x}.jpeg`:'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:k?'VWorld':'Esri'}).addTo(map);
- cad=k?L.tileLayer.wms('https://api.vworld.kr/req/wms',{layers:'lp_pa_cbnd_bubun',styles:'lp_pa_cbnd_bubun_line',format:'image/png',transparent:true,version:'1.3.0',key:k,domain:location.hostname||'localhost',maxZoom:19}).addTo(map):null;
+ base=L.tileLayer(k?`https://api.vworld.kr/req/wmts/1.0.0/${k}/Satellite/{z}/{y}/{x}.jpeg`:'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,zIndex:1,attribution:k?'VWorld':'Esri'}).addTo(map);
+ cad=k?L.tileLayer.wms('https://api.vworld.kr/req/wms',{layers:'lp_pa_cbnd_bubun',styles:'lp_pa_cbnd_bubun_line',format:'image/png',transparent:true,version:'1.3.0',key:k,domain:location.hostname||'localhost',maxZoom:19,zIndex:3}).addTo(map):null;
+ if(typeof view!=='undefined')sync();
 }
 
 const store=m=>db.transaction('b',m).objectStore('b');
@@ -655,10 +668,11 @@ map.on('click',async e=>{
  const my=++token,{lat,lng}=e.latlng,k=get('key');
  $('sheet').textContent='지번을 확인하는 중…';
  let p={};
- if(k)try{
+ const loc=findLocal(lng,lat);
+ if(loc){p=loc.p;highlight(loc.f)}else if(k)try{
   const d=await jsonp('https://api.vworld.kr/req/data?'+new URLSearchParams({service:'data',request:'GetFeature',data:'LP_PA_CBND_BUBUN',key:k,domain:location.hostname||'localhost',format:'json',crs:'EPSG:4326',size:1,geomFilter:`POINT(${lng} ${lat})`}));
   const f=d.response.result.featureCollection.features[0];
-  p=f.properties;
+  p=f.properties;if(p.pnu&&p.addr)put('dong_'+p.pnu.slice(0,10),p.addr.replace(/\s*(산\s*)?\d+(-\d+)?\s*$/,''));
   if(parcel)map.removeLayer(parcel);
   parcel=L.geoJSON(f,{interactive:false,style:{color:'#ffd100',weight:3,fillOpacity:.1}}).addTo(map);
  }catch(x){}
@@ -852,15 +866,36 @@ const layers={},canvas=L.canvas();
 const inKorea=q=>q&&q[0]>123&&q[0]<133&&q[1]>32&&q[1]<40;
 const first=a=>typeof a[0]==='number'?a:first(a[0]);
 const move=(a,t)=>typeof a[0]==='number'?t.forward([a[0],a[1]]):a.map(x=>move(x,t));
+const pick=(o,n)=>{const k=Object.keys(o||{}).find(k=>k.toUpperCase()===n);return k?String(o[k]??'').trim():''};
+const isCad=rec=>{const f=rec.fc.features[0];return !!f&&/Polygon/.test(f.geometry.type)&&pick(f.properties,'PNU').length===19};
+function inside(x,y,rings){let c=false;for(const r of rings)for(let i=0,j=r.length-1;i<r.length;j=i++){const[a,b]=r[i],[d,e]=r[j];if((b>y)!==(e>y)&&x<(d-a)*(y-b)/(e-b)+a)c=!c}return c}
+function findLocal(x,y){
+ for(const{rec}of Object.values(layers)){
+  if(!isCad(rec))continue;
+  for(const f of rec.fc.features){
+   const g=f.geometry,polys=g.type==='Polygon'?[g.coordinates]:g.coordinates;
+   if(!polys.some(r=>inside(x,y,r)))continue;
+   const q=f.properties,pnu=pick(q,'PNU');
+   const num=(pnu[10]==='2'?'산 ':'')+Number(pnu.slice(11,15))+(Number(pnu.slice(15))?'-'+Number(pnu.slice(15)):'');
+   const dong=get('dong_'+pnu.slice(0,10))||[pick(q,'EMD_NM'),pick(q,'RI_NM')].filter(Boolean).join(' ')||`(법정동 ${pnu.slice(0,10)})`;
+   return{f,p:{pnu,addr:pick(q,'ADDR')||`${dong} ${num}`}};
+  }
+ }
+}
+function highlight(f){
+ if(parcel)map.removeLayer(parcel);
+ parcel=L.geoJSON(f,{interactive:false,style:{color:'#ffd100',weight:3,fillOpacity:.1}}).addTo(map);
+}
 function show(rec){
  if(layers[rec.id])map.removeLayer(layers[rec.id].gl);
- const gl=L.geoJSON(rec.fc,{renderer:canvas,style:{color:'#00e5ff',weight:2,fillOpacity:.1},
+ const gl=L.geoJSON(rec.fc,{renderer:canvas,style:isCad(rec)?{color:'#ff5ad1',weight:1,fill:false}:{color:'#00e5ff',weight:2,fillOpacity:.1},interactive:!isCad(rec),
   pointToLayer:(f,ll)=>L.circleMarker(ll,{renderer:canvas,radius:7,color:'#00e5ff',fillOpacity:.6}),
   onEachFeature:(f,l)=>l.on('click',e=>{
    L.DomEvent.stopPropagation(e);token++;
    $('sheet').innerHTML=`<h2>${esc(rec.name)}</h2>${Object.entries(f.properties||{}).map(([k,v])=>`<div><b>${esc(k)}</b> ${esc(v)}</div>`).join('')}<button class="main" id="here">이 위치 조사 등록</button>`;
    $('here').onclick=()=>map.fire('click',{latlng:e.latlng});
-  })}).addTo(map);
+  })});
+ if(!rec.hidden)gl.addTo(map);
  layers[rec.id]={rec,gl};
 }
 async function load(file,enc,cs){
@@ -891,7 +926,7 @@ async function load(file,enc,cs){
   const name=n.split('/').pop().slice(0,-4).normalize('NFC');
   last={id:'_shp_'+name,name,fc};
   show(last);
-  await done(store('readwrite').put(last));
+  await done(store('readwrite').put(last));refresh();
  }
  if(!last)throw new Error('표시할 도형이 없습니다.');
  map.fitBounds(layers[last.id].gl.getBounds(),{maxZoom:18});
@@ -923,9 +958,124 @@ function shpPanel(){
 }
 $('shp').onclick=shpPanel;
 
+let tileRec=null,tileLayer=null,sqlLib=null;
+async function openTiles(blob){
+ sqlLib=sqlLib||await initSqlJs({locateFile:f=>'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/'+f});
+ const sq=new sqlLib.Database(new Uint8Array(await blob.arrayBuffer()));
+ const r=sq.exec('select min(zoom_level),max(zoom_level) from tiles')[0].values[0];
+ if(r[0]===null){sq.close();throw new Error('타일이 없습니다.')}
+ const meta={};const m=sq.exec('select name,value from metadata')[0];if(m)m.values.forEach(([k,v])=>meta[k]=v);
+ if(/pbf|mvt/.test(meta.format||'')){sq.close();throw new Error('벡터 타일은 지원하지 않습니다.')}
+ let b=meta.bounds?meta.bounds.split(',').map(Number):null;
+ if(!b){
+  const z=r[1],n=2**z,[x0,x1,y0,y1]=sq.exec(`select min(tile_column),max(tile_column),min(tile_row),max(tile_row) from tiles where zoom_level=${z}`)[0].values[0];
+  const lat=y=>Math.atan(Math.sinh(Math.PI*(2*y/n-1)))*180/Math.PI;
+  b=[x0/n*360-180,lat(y0),(x1+1)/n*360-180,lat(y1+1)];
+ }
+ return{sq,min:r[0],max:r[1],bounds:L.latLngBounds([b[1],b[0]],[b[3],b[2]])};
+}
+function apply(opacity){
+ if(tileLayer)map.removeLayer(tileLayer);
+ const{sq,min,max,bounds}=tileRec.t;
+ const G=L.GridLayer.extend({createTile(c){
+  const img=document.createElement('img');
+  const st=sq.prepare('select tile_data from tiles where zoom_level=? and tile_column=? and tile_row=?',[c.z,c.x,2**c.z-1-c.y]);
+  if(st.step()){const u=URL.createObjectURL(new Blob([st.get()[0]],{type:'image/jpeg'}));img.onload=img.onerror=()=>URL.revokeObjectURL(u);img.src=u}
+  else img.style.visibility='hidden';
+  st.free();return img;
+ }});
+ tileLayer=new G({minNativeZoom:min,maxNativeZoom:max,minZoom:Math.max(0,min-3),maxZoom:19,bounds,opacity,zIndex:2}).addTo(map);
+}
+async function restoreTiles(rec){
+ try{tileRec={...rec,t:await openTiles(rec.blob)};if(rec.on)apply(rec.opacity);refresh()}
+ catch(e){$('sheet').textContent='저장한 타일지도를 열지 못했습니다. 인터넷 연결을 확인하고 새로고침하세요.'}
+}
+const saveTile=()=>{const{t,...rec}=tileRec;return done(store('readwrite').put(rec))};
+function tilePanel(){
+ token++;
+ $('sheet').innerHTML=`<h2>타일지도</h2><label class="shot">MBTiles 파일 선택<input id="mf" type="file" hidden></label><div id="ti"></div>`;
+ $('mf').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  $('ti').textContent=`${f.name} (${Math.round(f.size/1048576)}MB) 여는 중…`;
+  try{
+   const t=await openTiles(f);
+   if(tileRec)tileRec.t.sq.close();
+   tileRec={id:'_tile',name:f.name,blob:f,on:true,opacity:1,t};
+   apply(1);map.fitBounds(t.bounds);
+   try{await saveTile()}catch(x){alert('지도는 적용했지만 저장공간이 부족해 새로고침하면 다시 선택해야 합니다.')}
+   tilePanel();
+  }catch(x){$('ti').textContent='열지 못했습니다: '+x.message}
+ };
+ if(!tileRec)return;
+ $('ti').innerHTML=`<p><b></b></p><label>투명도 <input id="op" type="range" min="0.2" max="1" step="0.1" value="${tileRec.opacity}"></label>
+ <button class="main" id="on">${tileRec.on?'적용 해제':'적용'}</button><div class="row"><button id="go">지도 위치로 이동</button><button id="tx">삭제</button></div>`;
+ $('ti').querySelector('b').textContent=`${tileRec.name} (확대 ${tileRec.t.min}~${tileRec.t.max})`;
+ $('on').onclick=async()=>{tileRec.on=!tileRec.on;if(tileRec.on)apply(tileRec.opacity);else map.removeLayer(tileLayer);tilePanel();await saveTile()};
+ $('op').oninput=e=>{tileRec.opacity=+e.target.value;if(tileRec.on)tileLayer.setOpacity(tileRec.opacity)};
+ $('op').onchange=saveTile;
+ $('go').onclick=()=>map.fitBounds(tileRec.t.bounds);
+ $('tx').onclick=async()=>{if(!await sure('타일지도를 삭제할까요?'))return;await done(store('readwrite').delete('_tile'));if(tileLayer)map.removeLayer(tileLayer);tileRec.t.sq.close();tileRec=tileLayer=null;tilePanel()};
+}
+$('tile').onclick=tilePanel;
+
+const view={base:true,cad:true};
+let box;
+function sync(){
+ [[base,view.base],[cad,view.cad]].forEach(([l,on])=>{if(!l)return;if(on)l.addTo(map);else map.removeLayer(l)});
+}
+function setTile(on){
+ if(!tileRec)return;
+ tileRec.on=on;if(on)apply(tileRec.opacity);else if(tileLayer)map.removeLayer(tileLayer);
+ saveTile().catch(()=>{});
+}
+function info(rec){
+ const f=rec.fc.features,t=f[0].geometry.type,keys=Object.keys(f[0].properties||{});
+ const kind=/Point/.test(t)?'점':/Line/.test(t)?'선':'면';
+ return`${isCad(rec)?'지적도 SHP':'SHP'} · ${kind} ${f.length.toLocaleString()}개 · 속성: ${keys.slice(0,4).join(', ')||'없음'}${keys.length>4?` 외 ${keys.length-4}개`:''}`;
+}
+let chosen='';
+function layerList(){
+ const el=box.querySelector('div');el.innerHTML='';
+ const row=(key,name,on,color,info,toggle,zoom,remove)=>{
+  const d=document.createElement('div');d.className='ly'+(chosen===key?' on':'');
+  d.innerHTML='<input type="checkbox"><span class="sw"></span><span class="n"></span>';
+  const[cb,sw,nm]=d.children;
+  cb.checked=on;sw.style.background=color;nm.textContent=name;
+  cb.onclick=e=>{e.stopPropagation();toggle(cb.checked)};
+  [['🔍','확대',zoom],['✕','제거',remove]].forEach(([icon,title,fn])=>{
+   const x=document.createElement(fn?'button':'i');
+   if(fn){x.textContent=icon;x.title=title;x.onclick=e=>{e.stopPropagation();fn()}}
+   d.appendChild(x);
+  });
+  d.onclick=()=>{chosen=key;token++;$('sheet').innerHTML=`<h2>${esc(name)}</h2>${esc(info)}`;layerList()};
+  el.appendChild(d);
+ };
+ Object.values(layers).reverse().forEach(({rec,gl})=>row(rec.id,rec.name,!rec.hidden,isCad(rec)?'#ff5ad1':'#00e5ff',info(rec),
+  v=>{rec.hidden=!v;if(v)gl.addTo(map);else map.removeLayer(gl);done(store('readwrite').put(rec)).catch(()=>{})},
+  ()=>map.fitBounds(gl.getBounds(),{maxZoom:18}),
+  async()=>{if(!await sure(rec.name+' 레이어를 삭제할까요?'))return;await done(store('readwrite').delete(rec.id));map.removeLayer(gl);delete layers[rec.id];layerList()}));
+ if(tileRec)row('tile',tileRec.name,tileRec.on,'#8a6d3b',`타일지도 · 확대 ${tileRec.t.min}~${tileRec.t.max} · ${(tileRec.blob.size/1048576).toFixed(1)}MB`,
+  v=>setTile(v),()=>map.fitBounds(tileRec.t.bounds),
+  async()=>{if(!await sure('타일지도를 삭제할까요?'))return;await done(store('readwrite').delete('_tile'));if(tileLayer)map.removeLayer(tileLayer);tileRec.t.sq.close();tileRec=tileLayer=null;layerList()});
+ if(cad)row('cad','지적도(온라인)',view.cad,'#888','VWorld 연속지적도 · 인터넷 필요',v=>{view.cad=v;sync()});
+ row('base','온라인 지도',view.base,'#3a7d44',(get('key')?'VWorld':'Esri')+' 항공영상 · 인터넷 필요',v=>{view.base=v;sync()});
+}
+const ctl=L.control({position:'topleft'});
+ctl.onAdd=()=>{
+ box=L.DomUtil.create('section');
+ box.className='lybox';
+ box.innerHTML='<button class="ph2">레이어</button><div hidden></div>';
+ box.querySelector('button').onclick=()=>{const d=box.querySelector('div');d.hidden=!d.hidden;if(!d.hidden)layerList()};
+ L.DomEvent.disableClickPropagation(box);L.DomEvent.disableScrollPropagation(box);
+ return box;
+};
+ctl.addTo(map);
+
+function openLayers(){box.querySelector('div').hidden=false;layerList()}
+function refresh(){if(!box.querySelector('div').hidden)layerList()}
 tiles();
 const open=indexedDB.open('survey',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('b',{keyPath:'id'});
-open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');all.filter(x=>x.id.startsWith('_shp_')).forEach(show);list=all.filter(x=>!x.id.startsWith('_')).map(nfc);if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}title();draw();navigator.storage?.persist?.()};
+open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');all.filter(x=>x.id.startsWith('_shp_')).forEach(show);const tr=all.find(x=>x.id==='_tile');if(tr)restoreTiles(tr);list=all.filter(x=>!x.id.startsWith('_')).map(nfc);if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}title();draw();navigator.storage?.persist?.()};
 open.onerror=()=>alert('저장 기능을 사용할 수 없습니다. 시크릿 모드를 끄고 다시 여세요.');
 </script></body></html>
