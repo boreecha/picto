@@ -1192,4 +1192,8 @@ function safeMode(maps){
  $('again').onclick=()=>{put('loading','');location.href=location.pathname+'?v='+Date.now()};
 }
 open.onerror=()=>alert('저장 기능을 사용할 수 없습니다. 시크릿 모드를 끄고 다시 여세요.');
+if('serviceWorker' in navigator&&location.protocol.startsWith('http')){
+ const note=t=>{if($('sheet').textContent.startsWith('지도에서 조사할'))$('sheet').textContent='지도에서 조사할 집의 지붕을 누르세요. '+t};
+ navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>note('✅ 오프라인 준비 완료')).catch(()=>note('⚠️ 오프라인 준비 실패: sw.js를 확인하세요.'));
+}
 </script></body></html>
