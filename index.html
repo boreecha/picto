@@ -870,9 +870,10 @@ const pick=(o,n)=>{const k=Object.keys(o||{}).find(k=>k.toUpperCase()===n);retur
 const isCad=rec=>{const f=rec.fc.features[0];return !!f&&/Polygon/.test(f.geometry.type)&&pick(f.properties,'PNU').length===19};
 function inside(x,y,rings){let c=false;for(const r of rings)for(let i=0,j=r.length-1;i<r.length;j=i++){const[a,b]=r[i],[d,e]=r[j];if((b>y)!==(e>y)&&x<(d-a)*(y-b)/(e-b)+a)c=!c}return c}
 function findLocal(x,y){
- for(const{rec}of Object.values(layers)){
-  if(!isCad(rec))continue;
-  for(const f of rec.fc.features){
+ for(const{rec,boxes}of Object.values(layers)){
+  if(!boxes)continue;
+  for(const[i,f]of rec.fc.features.entries()){
+   const bb=boxes[i];if(x<bb[0]||x>bb[2]||y<bb[1]||y>bb[3])continue;
    const g=f.geometry,polys=g.type==='Polygon'?[g.coordinates]:g.coordinates;
    if(!polys.some(r=>inside(x,y,r)))continue;
    const q=f.properties,pnu=pick(q,'PNU');
@@ -886,8 +887,40 @@ function highlight(f){
  if(parcel)map.removeLayer(parcel);
  parcel=L.geoJSON(f,{interactive:false,style:{color:'#ffd100',weight:3,fillOpacity:.1}}).addTo(map);
 }
+const CADZ=17;
+function box4(c,b=[Infinity,Infinity,-Infinity,-Infinity]){
+ if(typeof c[0]==='number'){b[0]=Math.min(b[0],c[0]);b[1]=Math.min(b[1],c[1]);b[2]=Math.max(b[2],c[0]);b[3]=Math.max(b[3],c[1])}
+ else for(const x of c)box4(x,b);
+ return b;
+}
+function showCad(rec){
+ const boxes=rec.fc.features.map(f=>box4(f.geometry.coordinates));
+ const all=boxes.reduce((a,b)=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])]);
+ const gl=L.geoJSON(null,{renderer:canvas,interactive:false,style:{color:'#ff5ad1',weight:1,fill:false}});
+ gl.getBounds=()=>L.latLngBounds([all[1],all[0]],[all[3],all[2]]);
+ gl.draw=()=>{
+  if(!map.hasLayer(gl))return;
+  gl.clearLayers();
+  if(map.getZoom()<CADZ)return;
+  const v=map.getBounds().pad(.1),w=v.getWest(),s=v.getSouth(),e=v.getEast(),n=v.getNorth();
+  boxes.forEach((b,i)=>{if(b[0]<=e&&b[2]>=w&&b[1]<=n&&b[3]>=s)gl.addData(rec.fc.features[i])});
+ };
+ gl.on('add',()=>setTimeout(gl.draw));
+ layers[rec.id]={rec,gl,boxes};
+ if(!rec.hidden)gl.addTo(map);
+}
+map.on('moveend',()=>Object.values(layers).forEach(l=>l.gl.draw&&l.gl.draw()));
+function slim(fc){
+ const keep=/^(PNU|JIBUN|ADDR|EMD_NM|RI_NM)$/i,round=c=>typeof c[0]==='number'?[+c[0].toFixed(7),+c[1].toFixed(7)]:c.map(round);
+ fc.features.forEach(f=>{
+  f.properties=Object.fromEntries(Object.entries(f.properties||{}).filter(([k])=>keep.test(k)));
+  f.geometry.coordinates=round(f.geometry.coordinates);
+ });
+}
+
 function show(rec){
  if(layers[rec.id])map.removeLayer(layers[rec.id].gl);
+ if(isCad(rec))return showCad(rec);
  const gl=L.geoJSON(rec.fc,{renderer:canvas,style:isCad(rec)?{color:'#ff5ad1',weight:1,fill:false}:{color:'#00e5ff',weight:2,fillOpacity:.1},interactive:!isCad(rec),
   pointToLayer:(f,ll)=>L.circleMarker(ll,{renderer:canvas,radius:7,color:'#00e5ff',fillOpacity:.6}),
   onEachFeature:(f,l)=>l.on('click',e=>{
@@ -925,11 +958,13 @@ async function load(file,enc,cs){
   }
   const name=n.split('/').pop().slice(0,-4).normalize('NFC');
   last={id:'_shp_'+name,name,fc};
+  if(isCad(last))slim(fc);
   show(last);
   await done(store('readwrite').put(last));refresh();
  }
  if(!last)throw new Error('표시할 도형이 없습니다.');
  map.fitBounds(layers[last.id].gl.getBounds(),{maxZoom:18});
+ if(isCad(last))setTimeout(()=>alert(`지적선은 ${CADZ}단계 이상으로 확대하면 화면 부분만 보입니다.`),300);
 }
 function sure(msg){return new Promise(ok=>{
  const d=document.createElement('dialog');
@@ -952,6 +987,7 @@ function shpPanel(){
  });
  $('zf').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
+  if(f.size>35*1048576){alert('SHP ZIP이 35MB를 넘습니다. 휴대폰이 멈출 수 있으니 읍·면이나 피해지역만 잘라서 올리세요.');e.target.value='';return}
   const enc=$('enc').value,cs=$('cs').value;
   try{await load(f,enc,cs);shpPanel()}catch(x){alert('불러오지 못했습니다: '+x.message);e.target.value=''}
  };
@@ -996,6 +1032,7 @@ function tilePanel(){
  $('sheet').innerHTML=`<h2>타일지도</h2><label class="shot">MBTiles 파일 선택<input id="mf" type="file" hidden></label><div id="ti"></div>`;
  $('mf').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
+  if(f.size>150*1048576){$('ti').textContent=`파일이 ${Math.round(f.size/1048576)}MB입니다. 휴대폰이 멈출 수 있어 150MB 이하만 불러옵니다. 지역이나 확대 단계를 줄여 주세요.`;return}
   $('ti').textContent=`${f.name} (${Math.round(f.size/1048576)}MB) 여는 중…`;
   try{
    const t=await openTiles(f);
@@ -1076,6 +1113,31 @@ function refresh(){if(!box.querySelector('div').hidden)layerList()}
 tiles();
 const open=indexedDB.open('survey',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('b',{keyPath:'id'});
-open.onsuccess=async()=>{db=open.result;const all=await done(store('readonly').getAll()),c=all.find(x=>x.id==='_cfg');all.filter(x=>x.id.startsWith('_shp_')).forEach(show);const tr=all.find(x=>x.id==='_tile');if(tr)restoreTiles(tr);list=all.filter(x=>!x.id.startsWith('_')).map(nfc);if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}title();draw();navigator.storage?.persist?.()};
+open.onsuccess=async()=>{
+ db=open.result;
+ const keys=await done(store('readonly').getAllKeys()),isMap=k=>k==='_tile'||k.startsWith('_shp_'),all=[];
+ for(const k of keys)if(!isMap(k))all.push(await done(store('readonly').get(k)));
+ const c=all.find(x=>x.id==='_cfg');
+ list=all.filter(x=>!x.id.startsWith('_')).map(nfc);
+ if(c){['who','key','survey'].forEach(k=>{if(!get(k))put(k,c[k])});tiles()}
+ title();draw();navigator.storage?.persist?.();
+ const maps=keys.filter(isMap);
+ if(!maps.length){put('loading','');return}
+ if(new URLSearchParams(location.search).has('safe')||get('loading'))return safeMode(maps);
+ put('loading','1');
+ try{
+  for(const k of maps){const rec=await done(store('readonly').get(k));if(k==='_tile')await restoreTiles(rec);else show(rec)}
+  refresh();setTimeout(()=>put('loading',''),6000);
+ }catch(e){safeMode(maps)}
+};
+function safeMode(maps){
+ $('sheet').innerHTML=`<h2>안전 모드</h2><p>올린 지도 자료 ${maps.length}개를 불러오지 않았습니다. 조사 기록과 사진은 그대로입니다.</p><button class="main" id="wipe">올린 지도 자료만 삭제</button><div class="row"><button id="again">다시 불러오기</button></div>`;
+ $('wipe').onclick=async()=>{
+  if(!await sure('타일지도와 SHP를 삭제합니다. 조사 기록과 사진은 남습니다.'))return;
+  for(const k of maps)await done(store('readwrite').delete(k));
+  put('loading','');$('sheet').textContent='지도 자료를 삭제했습니다. 작은 파일로 다시 올리세요.';
+ };
+ $('again').onclick=()=>{put('loading','');location.href=location.pathname+'?v='+Date.now()};
+}
 open.onerror=()=>alert('저장 기능을 사용할 수 없습니다. 시크릿 모드를 끄고 다시 여세요.');
 </script></body></html>
